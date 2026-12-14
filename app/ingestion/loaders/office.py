@@ -1,31 +1,23 @@
-from bs4 import BeautifulSoup 
 import logfire
+from unstructured.partition.auto import partition
 
-def parse_html(file_path: str):
+def parse_office(file_path: str):
     """
-    Parses HTML content using BeautifulSoup.
-    Cleans scripts, styles, and extracts readable text for RAG.
+    Parses Office documents (.docx, .pptx) using the Unstructured library.
+    Unlike PDFs, these formats are structured and lightweight, so they are processed locally.
     """
-    with logfire.span("📄 HTML Parsing", filename=file_path):
+    with logfire.span("📄 Office Document Parsing", filename=file_path):
         try:
-            with open(file_path, 'r', encoding='utf-8', errors='ignore') as f:
-                content = f.read()
+            # Unstructured automatically detects if it's docx or pptx
+            elements = partition(filename=file_path)
+            full_text = "\n".join([str(el) for el in elements])
             
-            soup = BeautifulSoup(content, "html.parser")
-            
-            # 1. Remove Junk (Scripts, Styles, Metadata)
-            for script in soup(["script", "style", "meta", "noscript"]):
-                script.decompose()
-                
-            # 2. Extract Text
-            text = soup.get_text(separator="\n")
-            
-            # 3. Clean Whitespace (Collapse multiple newlines)
-            lines = (line.strip() for line in text.splitlines())
-            chunks = (phrase.strip() for line in lines for phrase in line.split("  "))
-            text_clean = '\n'.join(chunk for chunk in chunks if chunk)
-            
-            return text_clean
+            if not full_text.strip():
+                logfire.warning(f"⚠️ Unstructured returned empty text for {file_path}")
+            else:
+                logfire.info(f"✅ Successfully parsed {len(full_text)} characters")
+
+            return full_text
         except Exception as e:
-            logfire.error(f"❌ HTML Parse Failed: {e}")
+            logfire.error(f"❌ Office Parse Failed: {e}")
             raise e
