@@ -18,7 +18,7 @@ def _probe_gemini():
     try:
         model = GoogleGenerativeAIEmbeddings(
             model="models/gemini-embedding-2-preview",
-            google_api_key=settings.GEMINI_API_KEY,
+            google_api_key=settings.GEMINI_API_KEY, #type: ignore
         )
         model.embed_query("probe")
         logfire.info("Gemini embeddings ready (gemini-embedding-2-preview, 3072-dim).")
@@ -80,7 +80,7 @@ def _embed_batch(batch: list[str]) -> list[list[float]]:
                     raise
         raise RuntimeError("Gemini rate limit persisted after 4 attempts.")
     else:
-        return _active_model.encode(batch, show_progress_bar=False).tolist()
+        return _active_model.encode(batch, show_progress_bar=False).tolist() #type: ignore
 
 
 # ── Public API (same signatures as before) ─────────────────────────────────────
@@ -88,8 +88,8 @@ def _embed_batch(batch: list[str]) -> list[list[float]]:
 def embed_query(query: str) -> list[float]:
     _init()
     if _model_type == "gemini":
-        return _active_model.embed_query(query)
-    return _active_model.encode([query])[0].tolist()
+        return _active_model.embed_query(query) #type: ignore
+    return _active_model.encode([query])[0].tolist() #type: ignore
 
 
 def embed_texts(texts: list[str]) -> list[list[float]]:
