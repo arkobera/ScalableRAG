@@ -1,102 +1,129 @@
-# ============================================================
-# CRITICAL: logfire MUST be configured before ALL other imports
-# so that spans from all modules are captured from the start.
-# ============================================================
-import logfire
 import os
+import streamlit as st
+import requests
+import time
+import uuid
+import logfire
 from dotenv import load_dotenv
 
-load_dotenv()
-logfire.configure(token=os.getenv("LOGFIRE_TOKEN"))
 
-# Now safe to import app modules - logfire is already active
-from fastapi import FastAPI, Response
-from app.agents.graph import rag_agent
-from app.guardrails import initialize_rails, guard
-
-from pydantic import BaseModel
-from typing import Optional
+# Load environment variables explicitly from the root directory
+env_path = os.path.abspath(os.path.join(os.path.dirname(__file__), "..", ".env"))
+load_dotenv(dotenv_path=env_path)
 
 
-# Initialize FastAPI
-app = FastAPI(title="Enterprise Agentic RAG API")
-
-
-@app.on_event("startup")
-def startup_event():
-    initialize_rails()
-
-class QueryRequest(BaseModel):
-    q: str
-    thread_id: Optional[str] = "default_user"
+# Initialize Logfire
+try:
+    token = os.getenv("LOGFIRE_TOKEN")
+    if not token:
+        print("ERROR: LOGFIRE_TOKEN is empty or None!")
+    logfire.configure(token=token)
+    # logfire.instrument_requests() # Disabled due to OpenTelemetry bug on Windows: MeterProvider.get_meter() got multiple values for argument 'version'
+    LOGFIRE_STATUS = "Connected & Tracing"
+except Exception as e:
+    print(f"Logfire Init Error in UI: {e}")
+    LOGFIRE_STATUS = f"Standby (Error: {e})"
     
-    
-@app.get("/")
-def home():
-    return {"message": "Enterprise LangGraph RAG API is live."}
 
 
-@app.get("/graph")
-def get_graph_image():
-    """
-    Returns the Mermaid image of the agent's workflow.
-    """
-    try:
-        png_bytes = rag_agent.get_graph().draw_mermaid_png()
-        return Response(content=png_bytes, media_type="image/png")
-    except Exception as e:
-        return {"error": f"Could not generate graph image: {e}"}
-    
-    
-@app.post("/query")
-def query(request: QueryRequest):
-    """
-    Executes the LangGraph RAG flow with memory using a POST request.
-    """
-    q = request.q
-    thread_id = request.thread_id
+# --- PAGE CONFIG ---
+st.set_page_config(
+    page_title="Enterprise Agentic RAG",
+    page_icon="🤖",
+    layout="wide",
+)
 
-    initial_state = {
-        "messages": [{"role": "user", "content": q}],
-        "current_query": q,
-        "documents": [],
-        "plan": ["Start"],
-        "status": "Initializing Graph..."
-    }
-    
-    # Configuration for Memory (Thread ID)
-    config = {"configurable": {"thread_id": thread_id}}
-    
-    try:
-        # Gate 1: NeMo Guardrails — blocks off-topic, jailbreaks, and handles dialog
-        rail_fired, rail_response = guard(q)
-        if rail_fired:
-            logfire.info(f"🛡️ Request blocked by guardrails | thread={thread_id}")
-            return {
-                "question": q,
-                "answer": rail_response,
-                "thought_process": ["Intent: Guardrails Fired", "Retrieval: Skipped"],
-                "status": "Blocked by guardrails.",
-                "sources": []
-            }
+# --- AVATARS ---
+AI_AVATAR = "🤖"
+USER_AVATAR = "👤"
 
-        # Gate 2: LangGraph RAG pipeline
-        # Run the graph synchronously to preserve Logfire context variables
-        final_output = rag_agent.invoke(initial_state, config=config)
+
+# --- SESSION MANAGEMENT ---
+if "session_id" not in st.session_state:
+    st.session_state.session_id = str(uuid.uuid4())
+    logfire.info(f"✨ New User Session Created: {st.session_state.session_id}")
+
+if "messages" not in st.session_state:
+    st.session_state.messages = []
+
+
+# --- SIDEBAR ---
+with st.sidebar:
+    st.title("🧠 Agent OS")
+    st.markdown("---")
+    st.success(f"Logfire: {LOGFIRE_STATUS}")
+    st.info(f"Memory ID: {st.session_state.session_id[:8]}")
+    
+    if st.button("🗑️ Clear History & Memory", width="stretch", type="primary"):
+        logfire.warn(f"🗑️ Memory Wipe Triggered for session: {st.session_state.session_id}")
+        st.session_state.messages = []
+        st.session_state.session_id = str(uuid.uuid4())
+        st.rerun()
+
+# --- MAIN CHAT ---
+st.title("🤖 Enterprise Agentic Assistant")
+
+
+# Display history
+for message in st.session_state.messages:
+    avatar = AI_AVATAR if message["role"] == "assistant" else USER_AVATAR
+    with st.chat_message(message["role"], avatar=avatar):
+        st.markdown(message["content"])
+
+# Chat Input
+if prompt := st.chat_input("Ask about your documentation..."):
+    # START TRACE: User Interaction
+    with logfire.span("💬 User Chat Interaction", user_query=prompt, session_id=st.session_state.session_id):
         
-        return {
-            "question": q,
-            "answer": final_output.get("final_answer"),
-            "thought_process": final_output.get("plan"),
-            "status": final_output.get("status"),
-            "sources": final_output.get("documents", [])
-        }
-    except Exception as e:
-        logfire.error(f"❌ Backend Execution Failed: {e}")
-        return {
-            "question": q,
-            "answer": "I apologize, but I encountered an internal error while processing your request. Please try again later.",
-            "thought_process": ["Error encountered during execution."],
-            "status": "error",
-            "sources": []
-        }
+        st.session_state.messages.append({"role": "user", "content": prompt})
+        with st.chat_message("user", avatar=USER_AVATAR):
+            st.markdown(prompt)
+
+        # Assistant Response
+        with st.chat_message("assistant", avatar=AI_AVATAR):
+            with st.status("🔍 Agent is thinking...", expanded=True) as status:
+                try:
+                    # DISTRIBUTED TRACE: Calling Backend
+                    with logfire.span("📡 Calling RAG Backend"):
+                        # Get backend URL from env, or default to local if not set
+                        base_url = os.getenv("BACKEND_URL", "http://localhost:8000")
+                        url = f"{base_url}/query"
+                        payload = {"q": prompt, "thread_id": st.session_state.session_id}
+                        response = requests.post(url, json=payload, timeout=60)
+                        data = response.json()
+                    
+                    # Show Reasoning Steps from Backend
+                    steps = data.get("thought_process", [])
+                    for step in steps:
+                        st.write(f"⚙️ {step}")
+                    
+                    status.update(label="✅ Answer Synthesized", state="complete", expanded=False)
+                    
+                    # --- SHOW SOURCES (NESTED EXPANDABLES) ---
+                    sources = data.get("sources", [])
+                    if sources:
+                        with st.expander("📄 View Retrieved Context (Sources)"):
+                            for i, source in enumerate(sources):
+                                # Create a preview title for each chunk
+                                preview = source[:100].replace("\n", " ") + "..."
+                                with st.expander(f"Chunk {i+1}: {preview}"):
+                                    st.info(source)
+                except Exception as e:
+                    logfire.error(f"❌ UI-Backend Connection Failed: {e}")
+                    status.update(label="❌ Connection Failed", state="error")
+                    st.error("Backend Offline.")
+                    st.stop()
+
+            # Final Answer Streaming
+            answer_placeholder = st.empty()
+            full_answer = data.get("answer", "No response.")
+            
+            curr_text = ""
+            for char in full_answer:
+                curr_text += char
+                answer_placeholder.markdown(curr_text + "▌")
+                time.sleep(0.005)
+            
+            answer_placeholder.markdown(full_answer)
+            st.session_state.messages.append({"role": "assistant", "content": full_answer})
+            logfire.info("✅ Chat cycle completed successfully.")

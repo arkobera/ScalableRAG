@@ -18,7 +18,7 @@ def initialize_rails() -> None:
     global _rails
 
     guard_llm = ChatGroq(
-        api_key=settings.GROQ_API_KEY,
+        api_key=settings.GROQ_API_KEY, #type: ignore
         model="llama-3.1-8b-instant",
         temperature=0
     )
@@ -28,7 +28,7 @@ def initialize_rails() -> None:
         yaml_content=YAML_CONTENT
     )
 
-    _rails = LLMRails(config, llm=guard_llm)
+    _rails = LLMRails(config, llm=guard_llm) #type: ignore
     logfire.info("🛡️ NeMo Guardrails initialised (llama-3.1-8b-instant).")
     
     
